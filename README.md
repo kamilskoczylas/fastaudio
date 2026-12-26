@@ -83,23 +83,51 @@ An empty, constant, or silent buffer is handled as follows:
 - An empty buffer raises `ValueError`.
 - A buffer with no variation returns `-inf` dBFS.
 
+### Normalize a 32-bit I2S buffer
+
+`normalize32()` increases quiet microphone samples in-place to use the full signed 32-bit range. It returns the original absolute peak.
+
+```python
+i2s = array("i", (0 for _ in range(256)))
+# Replace i2s with samples from a microphone or I2S input.
+
+original_peak = fastaudio.normalize32(i2s)
+print("Original peak:", original_peak)
+```
+
+A silent buffer is left unchanged and returns `0`. Normalizing before windowing or FFT analysis makes distant microphone signals easier to detect.
+
+### Apply a Hann window
+
+`hann_window()` applies a Hann window in-place to the first 256 signed 32-bit I2S samples. Use it before FFT processing when the buffer will also be passed to KissFFT.
+
+```python
+i2s = array("i", (0 for _ in range(256)))
+# Replace i2s with samples from a microphone or I2S input.
+
+processed = fastaudio.hann_window(i2s)
+print("Samples processed:", processed)
+```
+
+The Hann table is initialized once and reused by the module.
+
 ### Detect a tone in 32-bit I2S samples
 
-`detect_tone()` expects at least 512 signed 32-bit I2S words. It uses the upper 16 bits of each word and returns:
+`detect_tone()` uses KissFFT and expects at least 256 signed 32-bit I2S words. It preserves the full 32-bit input range and applies a Hann window internally. It returns:
 
 1. the dominant frequency in Hz,
 2. the fraction of total FFT power within two bins of the target frequency, and
 3. `True` if that target-frequency fraction is greater than `0.5`.
 
 ```python
-# I2S should contain at least 512 32-bit samples.
-i2s = array("i", (0 for _ in range(512)))
+# I2S should contain at least 256 32-bit samples.
+i2s = array("i", (0 for _ in range(256)))
 
 # Replace i2s with samples from a microphone or I2S input.
 dominant_hz, target_ratio, detected = fastaudio.detect_tone(
     i2s,
     16000,  # sample rate
-    1000,   # target frequency
+    3600,   # target frequency
 )
 
 print("Dominant frequency:", dominant_hz, "Hz")
@@ -107,7 +135,41 @@ print("Target power ratio:", target_ratio)
 print("Tone detected:", detected)
 ```
 
-The target frequency must be positive and below half the sample rate. Only the first 512 samples are analyzed.
+To reuse an already computed spectrum, pass the 129-value result as the fourth argument:
+
+```python
+magnitudes = fastaudio.fft(i2s, 16000)
+
+# The I2S buffer can be None because magnitudes are supplied.
+dominant_hz, target_ratio, detected = fastaudio.detect_tone(
+    None,
+    16000,
+    3600,
+    magnitudes,
+)
+```
+
+When the fourth argument is present, `detect_tone()` does not run KissFFT again. The value must be a tuple or list containing exactly 129 magnitudes and cannot contain negative values.
+
+The target frequency must be positive and below half the sample rate. Only the first 256 samples are analyzed. At a 16 kHz sample rate, the FFT bin spacing is 62.5 Hz.
+
+### Run the KissFFT spectrum directly
+
+`fft()` returns the 129 real-FFT magnitudes for a 256-sample buffer. The tuple index can be converted to Hz with `i * sample_rate / 256`.
+
+```python
+i2s = array("i", (0 for _ in range(256)))
+# Replace i2s with 32-bit I2S samples.
+
+magnitudes = fastaudio.fft(i2s, 16000)
+
+# Find the strongest positive-frequency bin.
+dominant_bin = max(range(1, len(magnitudes)), key=magnitudes.__getitem__)
+dominant_hz = dominant_bin * 16000 / 256
+print("Dominant frequency:", dominant_hz, "Hz")
+```
+
+The result excludes the negative-frequency half of the FFT. It includes DC at index 0 and Nyquist at index 128. The function applies the cached Hann window internally.
 
 ## Compiling MicroPython with FastAudio
 
@@ -142,7 +204,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/fastaudio/micropython.cmake)
 
 - `or32`, `or_masked`, `any_bits`, `and32`, `count_bits`, and `rms_dbfs` require a buffer with a length divisible by 4 bytes.
 - `rms_dbfs` requires 24-bit I2S samples stored in 32-bit words.
-- `detect_tone` requires at least 512 signed 32-bit I2S words (2048 bytes); only the upper 16 bits are analyzed.
+- `normalize32` accepts buffers of 32-bit words and returns the original absolute peak.
+- `hann_window` and `detect_tone` require at least 256 signed 32-bit I2S words (1024 bytes).
+- `detect_tone` uses KissFFT and analyzes the full signed 32-bit sample range before applying a Hann window.
 
 
 ## Third-party dependencies
