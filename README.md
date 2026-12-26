@@ -83,21 +83,21 @@ An empty, constant, or silent buffer is handled as follows:
 - An empty buffer raises `ValueError`.
 - A buffer with no variation returns `-inf` dBFS.
 
-### Detect a tone in PCM samples
+### Detect a tone in 32-bit I2S samples
 
-`detect_tone()` expects at least 512 signed 16-bit samples. It returns:
+`detect_tone()` expects at least 512 signed 32-bit I2S words. It uses the upper 16 bits of each word and returns:
 
 1. the dominant frequency in Hz,
-2. the fraction of total FFT power near the target frequency, and
-3. `True` if the target-frequency fraction is greater than `0.5`.
+2. the fraction of total FFT power within two bins of the target frequency, and
+3. `True` if that target-frequency fraction is greater than `0.5`.
 
 ```python
-# pcm should contain at least 512 int16 samples.
-pcm = array("h", (0 for _ in range(512)))
+# I2S should contain at least 512 32-bit samples.
+i2s = array("i", (0 for _ in range(512)))
 
-# Replace pcm with samples from a microphone or I2S input.
+# Replace i2s with samples from a microphone or I2S input.
 dominant_hz, target_ratio, detected = fastaudio.detect_tone(
-    pcm,
+    i2s,
     16000,  # sample rate
     1000,   # target frequency
 )
@@ -107,7 +107,7 @@ print("Target power ratio:", target_ratio)
 print("Tone detected:", detected)
 ```
 
-The target frequency must be positive and below half the sample rate.
+The target frequency must be positive and below half the sample rate. Only the first 512 samples are analyzed.
 
 ## Compiling MicroPython with FastAudio
 
@@ -142,7 +142,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/fastaudio/micropython.cmake)
 
 - `or32`, `or_masked`, `any_bits`, `and32`, `count_bits`, and `rms_dbfs` require a buffer with a length divisible by 4 bytes.
 - `rms_dbfs` requires 24-bit I2S samples stored in 32-bit words.
-- `detect_tone` requires at least 512 signed 16-bit samples.
+- `detect_tone` requires at least 512 signed 32-bit I2S words (2048 bytes); only the upper 16 bits are analyzed.
 
 
 ## Third-party dependencies
