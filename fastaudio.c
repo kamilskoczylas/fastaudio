@@ -344,7 +344,7 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
     fastaudio_rms_dbfs_obj,
     fastaudio_rms_dbfs);
 
-#define FFT_SIZE 1024
+#define FFT_SIZE 256
 
 static mp_obj_t fastaudio_detect_tone(
     mp_obj_t buffer_obj,
@@ -363,7 +363,7 @@ static mp_obj_t fastaudio_detect_tone(
         mp_raise_ValueError(MP_ERROR_TEXT("Invalid frequency"));
     }
 
-    // I2S buffer: 1024 samples x 4 bytes
+    // I2S buffer: 256 samples x 4 bytes
     if (buf.len < FFT_SIZE * sizeof(int32_t))
     {
         mp_raise_ValueError(MP_ERROR_TEXT("Buffer too small"));
