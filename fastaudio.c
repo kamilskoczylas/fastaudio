@@ -3,6 +3,9 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "py/objarray.h"
+#include "kiss_fftr.h"
+
 
 // ------------------------------------------------------------
 // OR across all 32-bit words in the buffer
@@ -339,6 +342,101 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
 );
 
 
+#define FFT_SIZE 512
+
+static mp_obj_t fastaudio_detect_tone(
+    mp_obj_t buffer_obj,
+    mp_obj_t sample_rate_obj,
+    mp_obj_t frequency_obj
+) {
+    mp_buffer_info_t buf;
+    mp_get_buffer_raise(buffer_obj, &buf, MP_BUFFER_READ);
+
+    int sample_rate = mp_obj_get_int(sample_rate_obj);
+    int target_freq = mp_obj_get_int(frequency_obj);
+
+    if (sample_rate <= 0 || target_freq <= 0 ||
+        target_freq >= sample_rate / 2) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Invalid frequency"));
+    }
+
+    // Must be int16_t.
+    if (buf.len < FFT_SIZE * sizeof(int16_t)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Buffer too small"));
+    }
+
+    const int16_t *input = (const int16_t *)buf.buf;
+
+    kiss_fft_scalar samples[FFT_SIZE];
+    kiss_fft_cpx spectrum[FFT_SIZE / 2 + 1];
+
+    // Okno Hanna i konwersja próbek.
+    for (int i = 0; i < FFT_SIZE; i++) {
+        float window = 0.5f * (
+            1.0f - cosf(2.0f * 3.14159265f * i / (FFT_SIZE - 1))
+        );
+
+        samples[i] = (kiss_fft_scalar)(input[i] * window);
+    }
+
+    kiss_fftr_cfg cfg = kiss_fftr_alloc(FFT_SIZE, 0, NULL, NULL);
+
+    if (cfg == NULL) {
+        mp_raise_msg(&mp_type_MemoryError,
+                     MP_ERROR_TEXT("FFT allocation failed"));
+    }
+
+    kiss_fftr(cfg, samples, spectrum);
+
+    int target_bin = (int)roundf(
+        (float)target_freq * FFT_SIZE / sample_rate
+    );
+
+    float total_power = 0;
+    float target_power = 0;
+    int max_bin = 1;
+    float max_power = 0;
+
+    for (int i = 1; i <= FFT_SIZE / 2; i++) {
+        float re = spectrum[i].r;
+        float im = spectrum[i].i;
+        float power = re * re + im * im;
+
+        total_power += power;
+
+        if (abs(i - target_bin) <= 2) {
+            target_power += power;
+        }
+
+        if (power > max_power) {
+            max_power = power;
+            max_bin = i;
+        }
+    }
+
+    kiss_fftr_free(cfg);
+
+    float ratio = total_power > 0
+        ? target_power / total_power
+        : 0;
+
+    float dominant_freq =
+        (float)max_bin * sample_rate / FFT_SIZE;
+
+    mp_obj_t result[3] = {
+        mp_obj_new_float(dominant_freq),
+        mp_obj_new_float(ratio),
+        mp_obj_new_bool(ratio > 0.5f)
+    };
+
+    return mp_obj_new_tuple(3, result);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_3(
+    fastaudio_detect_tone_obj,
+    fastaudio_detect_tone
+);
+
 // ------------------------------------------------------------
 // MicroPython module
 // ------------------------------------------------------------
@@ -379,12 +477,19 @@ static const mp_rom_map_elem_t fastaudio_module_globals_table[] = {
         MP_ROM_QSTR(MP_QSTR_rms_dbfs),
         MP_ROM_PTR(&fastaudio_rms_dbfs_obj)
     },
+
+    {
+        MP_ROM_QSTR(MP_QSTR_detect_tone),
+        MP_ROM_PTR(&fastaudio_detect_tone_obj)
+    }
 };
+
 
 static MP_DEFINE_CONST_DICT(
     fastaudio_module_globals,
     fastaudio_module_globals_table
 );
+
 
 
 const mp_obj_module_t fastaudio_user_cmodule = {
