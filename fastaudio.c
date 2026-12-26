@@ -344,7 +344,7 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
     fastaudio_rms_dbfs_obj,
     fastaudio_rms_dbfs);
 
-#define FFT_SIZE 512
+#define FFT_SIZE 1024
 
 static mp_obj_t fastaudio_detect_tone(
     mp_obj_t buffer_obj,
@@ -363,7 +363,7 @@ static mp_obj_t fastaudio_detect_tone(
         mp_raise_ValueError(MP_ERROR_TEXT("Invalid frequency"));
     }
 
-    // Bufor I2S: 512 próbek × 4 bajty
+    // I2S buffer: 1024 samples x 4 bytes
     if (buf.len < FFT_SIZE * sizeof(int32_t))
     {
         mp_raise_ValueError(MP_ERROR_TEXT("Buffer too small"));
@@ -374,7 +374,7 @@ static mp_obj_t fastaudio_detect_tone(
     kiss_fft_scalar samples[FFT_SIZE];
     kiss_fft_cpx spectrum[FFT_SIZE / 2 + 1];
 
-    // Konwersja 32 -> 16 bitów i okno Hanna
+    // Convert 32-bit samples to 16-bit and apply a Hann window
     for (int i = 0; i < FFT_SIZE; i++)
     {
         float window = 0.5f * (1.0f - cosf(
