@@ -83,6 +83,19 @@ An empty, constant, or silent buffer is handled as follows:
 - An empty buffer raises `ValueError`.
 - A buffer with no variation returns `-inf` dBFS.
 
+### Measure signed PCM16 audio level
+
+`rms16()` measures DC-removed RMS level in dBFS from signed 16-bit samples. The buffer length must be a multiple of 2 bytes.
+
+```python
+pcm16 = array("h", [0, 1000, -1000, 0])
+
+level = fastaudio.rms16(pcm16)
+print(level)  # dBFS
+```
+
+An empty buffer raises `ValueError`. A buffer with no variation returns `-inf` dBFS.
+
 ### Normalize a 32-bit I2S buffer
 
 `normalize32()` increases quiet microphone samples in-place to use the full signed 32-bit range. It returns the original absolute peak.
@@ -243,6 +256,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/fastaudio/micropython.cmake)
 ## Buffer requirements
 
 - `or32`, `or_masked`, `any_bits`, `and32`, `count_bits`, and `rms_dbfs` require a buffer with a length divisible by 4 bytes.
+- `rms16` accepts signed 16-bit samples and requires a buffer length divisible by 2 bytes.
 - `rms_dbfs` requires 24-bit I2S samples stored in 32-bit words.
 - `normalize32` accepts buffers of 32-bit words and returns the original absolute peak.
 - `convert_pcm32_to_pcm16` accepts signed 32-bit samples and returns packed signed 16-bit samples as a `bytearray`.

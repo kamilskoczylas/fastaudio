@@ -345,6 +345,65 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
     fastaudio_rms_dbfs_obj,
     fastaudio_rms_dbfs);
 
+// ------------------------------------------------------------
+// RMS level in dBFS for signed PCM16 samples
+//
+// Python:
+//     level = fastaudio.rms16(buf)
+//
+// The DC component is removed. A constant buffer returns -inf dBFS.
+// ------------------------------------------------------------
+
+static mp_obj_t fastaudio_rms16(mp_obj_t buf_in)
+{
+    mp_buffer_info_t bufinfo;
+
+    mp_get_buffer_raise(
+        buf_in,
+        &bufinfo,
+        MP_BUFFER_READ);
+
+    if ((bufinfo.len & 1) != 0)
+    {
+        mp_raise_ValueError(
+            MP_ERROR_TEXT("buffer size must be multiple of 2"));
+    }
+
+    size_t count = bufinfo.len / sizeof(int16_t);
+    if (count == 0)
+    {
+        mp_raise_ValueError(MP_ERROR_TEXT("buffer must not be empty"));
+    }
+
+    const int16_t *buf = (const int16_t *)bufinfo.buf;
+    int64_t sum = 0;
+    uint64_t sum_squares = 0;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        int64_t sample = buf[i];
+        sum += sample;
+        sum_squares += (uint64_t)(sample * sample);
+    }
+
+    double mean = (double)sum / count;
+    double mean_square = (double)sum_squares / count;
+    double variance = mean_square - mean * mean;
+
+    if (variance <= 0.0)
+    {
+        return mp_obj_new_float(-INFINITY);
+    }
+
+    double rms = sqrt(variance);
+    double dbfs = 20.0 * log10(rms / 32768.0);
+    return mp_obj_new_float(dbfs);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(
+    fastaudio_rms16_obj,
+    fastaudio_rms16);
+
 #define FFT_SIZE 256
 
 static uint16_t hann_table[FFT_SIZE];
@@ -846,6 +905,9 @@ static const mp_rom_map_elem_t fastaudio_module_globals_table[] = {
 
     {MP_ROM_QSTR(MP_QSTR_rms_dbfs),
      MP_ROM_PTR(&fastaudio_rms_dbfs_obj)},
+
+    {MP_ROM_QSTR(MP_QSTR_rms16),
+     MP_ROM_PTR(&fastaudio_rms16_obj)},
 
     {MP_ROM_QSTR(MP_QSTR_normalize32),
      MP_ROM_PTR(&fastaudio_normalize32_obj)},
