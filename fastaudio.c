@@ -563,7 +563,11 @@ static mp_obj_t fastaudio_convert_pcm32_to_pcm16(mp_obj_t buf_in)
     }
 
     size_t count = input_info.len / sizeof(int32_t);
-    mp_obj_t output_obj = mp_obj_new_bytearray(count * sizeof(int16_t), NULL);
+
+    mp_obj_t output_obj = mp_obj_new_bytearray(
+        count * sizeof(int16_t),
+        input_info.buf);
+
     mp_buffer_info_t output_info;
     mp_get_buffer_raise(output_obj, &output_info, MP_BUFFER_WRITE);
 
