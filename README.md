@@ -97,6 +97,28 @@ print("Original peak:", original_peak)
 
 A silent buffer is left unchanged and returns `0`. Normalizing before windowing or FFT analysis makes distant microphone signals easier to detect.
 
+### Convert signed PCM32 to PCM16
+
+`convert_pcm32_to_pcm16()` converts signed 32-bit samples to packed signed 16-bit samples in a `bytearray`. It rounds to the nearest representable value, with half-way cases rounded away from zero, and saturates at the signed 16-bit limits. The input buffer length must be a multiple of 4 bytes.
+
+```python
+pcm32 = array("i", [0, 0x0000FFFF, 0x7FFFFFFF, -0x80000000])
+pcm16_bytes = fastaudio.convert_pcm32_to_pcm16(pcm32)
+```
+
+To convert samples read directly into a byte buffer by I2S, pass the buffer (or a view of the bytes read) to the function:
+
+```python
+audio_buffer = bytearray(BUFFER_SIZE)
+bytes_read = i2s.readinto(audio_buffer)
+
+pcm16_bytes = fastaudio.convert_pcm32_to_pcm16(
+  memoryview(audio_buffer)[:bytes_read]
+)
+```
+
+`BUFFER_SIZE` must be a multiple of 4, and `bytes_read` must contain complete 32-bit samples. The original I2S buffer is unchanged; the function returns a separate packed PCM16 `bytearray`.
+
 ### Apply a Hann window
 
 `hann_window()` applies a Hann window in-place to the first 256 signed 32-bit I2S samples. Use it before FFT processing when the buffer will also be passed to KissFFT.
@@ -113,7 +135,7 @@ The Hann table is initialized once and reused by the module.
 
 ### Detect a tone in 32-bit I2S samples
 
-`detect_tone()` uses KissFFT and expects at least 256 signed 32-bit I2S words. It preserves the full 32-bit input range and applies a Hann window internally. It returns:
+`detect_tone32()` uses KissFFT and expects at least 256 signed 32-bit I2S words. It preserves the full 32-bit input range and applies a Hann window internally. It returns:
 
 1. the dominant frequency in Hz,
 2. the fraction of total FFT power within two bins of the target frequency, and
@@ -124,7 +146,7 @@ The Hann table is initialized once and reused by the module.
 i2s = array("i", (0 for _ in range(256)))
 
 # Replace i2s with samples from a microphone or I2S input.
-dominant_hz, target_ratio, detected = fastaudio.detect_tone(
+dominant_hz, target_ratio, detected = fastaudio.detect_tone32(
     i2s,
     16000,  # sample rate
     3600,   # target frequency
@@ -138,10 +160,10 @@ print("Tone detected:", detected)
 To reuse an already computed spectrum, pass the 129-value result as the fourth argument:
 
 ```python
-magnitudes = fastaudio.fft(i2s, 16000)
+magnitudes = fastaudio.fft32(i2s, 16000)
 
 # The I2S buffer can be None because magnitudes are supplied.
-dominant_hz, target_ratio, detected = fastaudio.detect_tone(
+dominant_hz, target_ratio, detected = fastaudio.detect_tone32(
     None,
     16000,
     3600,
@@ -149,19 +171,19 @@ dominant_hz, target_ratio, detected = fastaudio.detect_tone(
 )
 ```
 
-When the fourth argument is present, `detect_tone()` does not run KissFFT again. The value must be a tuple or list containing exactly 129 magnitudes and cannot contain negative values.
+When the fourth argument is present, `detect_tone32()` does not run KissFFT again. The value must be a tuple or list containing exactly 129 magnitudes and cannot contain negative values.
 
 The target frequency must be positive and below half the sample rate. Only the first 256 samples are analyzed. At a 16 kHz sample rate, the FFT bin spacing is 62.5 Hz.
 
-### Run the KissFFT spectrum directly
+### Run the 32-bit KissFFT spectrum directly
 
-`fft()` returns the 129 real-FFT magnitudes for a 256-sample buffer. The tuple index can be converted to Hz with `i * sample_rate / 256`.
+`fft32()` returns the 129 real-FFT magnitudes for a 256-sample buffer. The tuple index can be converted to Hz with `i * sample_rate / 256`.
 
 ```python
 i2s = array("i", (0 for _ in range(256)))
 # Replace i2s with 32-bit I2S samples.
 
-magnitudes = fastaudio.fft(i2s, 16000)
+magnitudes = fastaudio.fft32(i2s, 16000)
 
 # Find the strongest positive-frequency bin.
 dominant_bin = max(range(1, len(magnitudes)), key=magnitudes.__getitem__)
@@ -170,6 +192,24 @@ print("Dominant frequency:", dominant_hz, "Hz")
 ```
 
 The result excludes the negative-frequency half of the FFT. It includes DC at index 0 and Nyquist at index 128. The function applies the cached Hann window internally.
+
+### Analyze signed PCM16 samples
+
+`fft16()` and `detect_tone16()` accept signed 16-bit samples, such as an `array("h")`, and normalize them using the full PCM16 range before applying the same Hann window and KissFFT analysis.
+
+```python
+pcm16 = array("h", (0 for _ in range(256)))
+# Replace pcm16 with 256 signed 16-bit samples.
+
+magnitudes = fastaudio.fft16(pcm16, 16000)
+dominant_hz, target_ratio, detected = fastaudio.detect_tone16(
+    pcm16,
+    16000,
+    3600,
+)
+```
+
+`detect_tone16()` also accepts the 129 magnitudes from `fft16()` as its fourth argument to reuse an existing spectrum. The unsuffixed `fft()` and `detect_tone()` names remain as aliases for the 32-bit versions.
 
 ## Compiling MicroPython with FastAudio
 
@@ -205,8 +245,10 @@ include(${CMAKE_CURRENT_LIST_DIR}/fastaudio/micropython.cmake)
 - `or32`, `or_masked`, `any_bits`, `and32`, `count_bits`, and `rms_dbfs` require a buffer with a length divisible by 4 bytes.
 - `rms_dbfs` requires 24-bit I2S samples stored in 32-bit words.
 - `normalize32` accepts buffers of 32-bit words and returns the original absolute peak.
-- `hann_window` and `detect_tone` require at least 256 signed 32-bit I2S words (1024 bytes).
-- `detect_tone` uses KissFFT and analyzes the full signed 32-bit sample range before applying a Hann window.
+- `convert_pcm32_to_pcm16` accepts signed 32-bit samples and returns packed signed 16-bit samples as a `bytearray`.
+- `hann_window`, `fft32`, and `detect_tone32` use signed 32-bit I2S words; the FFT functions require at least 256 samples (1024 bytes).
+- `fft16` and `detect_tone16` use signed 16-bit samples and require at least 256 samples (512 bytes).
+- The unsuffixed `fft` and `detect_tone` are aliases for their 32-bit versions.
 
 
 ## Third-party dependencies

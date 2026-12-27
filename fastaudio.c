@@ -368,21 +368,10 @@ static void fastaudio_init_hann_table(void)
     hann_table_ready = 1;
 }
 
-static int fastaudio_run_fft(
-    const int32_t *input,
+static int fastaudio_execute_fft(
+    kiss_fft_scalar *samples,
     kiss_fft_cpx *spectrum)
 {
-    fastaudio_init_hann_table();
-
-    kiss_fft_scalar samples[FFT_SIZE];
-
-    for (int i = 0; i < FFT_SIZE; i++)
-    {
-        float sample = (float)input[i] / 2147483648.0f;
-        float window = hann_table[i] / 65535.0f;
-        samples[i] = sample * window;
-    }
-
     if (fft_cfg == NULL)
     {
         fft_cfg = kiss_fftr_alloc(FFT_SIZE, 0, NULL, NULL);
@@ -394,6 +383,40 @@ static int fastaudio_run_fft(
 
     kiss_fftr(fft_cfg, samples, spectrum);
     return 1;
+}
+
+static int fastaudio_run_fft32(
+    const int32_t *input,
+    kiss_fft_cpx *spectrum)
+{
+    fastaudio_init_hann_table();
+
+    kiss_fft_scalar samples[FFT_SIZE];
+    for (int i = 0; i < FFT_SIZE; i++)
+    {
+        float sample = (float)input[i] / 2147483648.0f;
+        float window = hann_table[i] / 65535.0f;
+        samples[i] = sample * window;
+    }
+
+    return fastaudio_execute_fft(samples, spectrum);
+}
+
+static int fastaudio_run_fft16(
+    const int16_t *input,
+    kiss_fft_cpx *spectrum)
+{
+    fastaudio_init_hann_table();
+
+    kiss_fft_scalar samples[FFT_SIZE];
+    for (int i = 0; i < FFT_SIZE; i++)
+    {
+        float sample = (float)input[i] / 32768.0f;
+        float window = hann_table[i] / 65535.0f;
+        samples[i] = sample * window;
+    }
+
+    return fastaudio_execute_fft(samples, spectrum);
 }
 
 // ------------------------------------------------------------
@@ -461,6 +484,67 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
     fastaudio_normalize32);
 
 // ------------------------------------------------------------
+// Convert signed PCM32 samples to packed signed PCM16
+//
+// Python:
+//     pcm16 = fastaudio.convert_pcm32_to_pcm16(buf)
+//
+// Rounds to nearest (ties away from zero) and saturates endpoints.
+// ------------------------------------------------------------
+
+static mp_obj_t fastaudio_convert_pcm32_to_pcm16(mp_obj_t buf_in)
+{
+    mp_buffer_info_t input_info;
+    mp_get_buffer_raise(buf_in, &input_info, MP_BUFFER_READ);
+
+    if ((input_info.len & 3) != 0)
+    {
+        mp_raise_ValueError(
+            MP_ERROR_TEXT("buffer size must be multiple of 4"));
+    }
+
+    size_t count = input_info.len / sizeof(int32_t);
+    mp_obj_t output_obj = mp_obj_new_bytearray(count * sizeof(int16_t), NULL);
+    mp_buffer_info_t output_info;
+    mp_get_buffer_raise(output_obj, &output_info, MP_BUFFER_WRITE);
+
+    const int32_t *input = (const int32_t *)input_info.buf;
+    int16_t *output = (int16_t *)output_info.buf;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        int64_t sample = input[i];
+        int64_t converted;
+
+        if (sample >= 0)
+        {
+            converted = (sample + 32768) / 65536;
+        }
+        else
+        {
+            converted = -((-sample + 32768) / 65536);
+        }
+
+        if (converted > INT16_MAX)
+        {
+            converted = INT16_MAX;
+        }
+        else if (converted < INT16_MIN)
+        {
+            converted = INT16_MIN;
+        }
+
+        output[i] = (int16_t)converted;
+    }
+
+    return output_obj;
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(
+    fastaudio_convert_pcm32_to_pcm16_obj,
+    fastaudio_convert_pcm32_to_pcm16);
+
+// ------------------------------------------------------------
 // Apply a Hann window to the first FFT_SIZE samples
 //
 // Python:
@@ -505,14 +589,17 @@ static MP_DEFINE_CONST_FUN_OBJ_1(
 // Detect a tone using KissFFT real FFT
 //
 // Python:
-//     dominant_hz, target_ratio, detected = fastaudio.detect_tone(buf, sample_rate, target_freq)
-//     dominant_hz, target_ratio, detected = fastaudio.detect_tone(None, sample_rate, target_freq, magnitudes)
+//     dominant_hz, target_ratio, detected = fastaudio.detect_tone32(buf, sample_rate, target_freq)
+//     dominant_hz, target_ratio, detected = fastaudio.detect_tone32(None, sample_rate, target_freq, magnitudes)
 //
 // The fourth argument is optional. When supplied, the precomputed
-// 129-value tuple/list from fft() is used and KissFFT is not rerun.
+// 129-value tuple/list from fft32() is used and KissFFT is not rerun.
 // ------------------------------------------------------------
 
-static mp_obj_t fastaudio_detect_tone(size_t n_args, const mp_obj_t *args)
+static mp_obj_t fastaudio_detect_tone_with_bits(
+    size_t n_args,
+    const mp_obj_t *args,
+    int sample_bits)
 {
     mp_obj_t buffer_obj = args[0];
     mp_obj_t sample_rate_obj = args[1];
@@ -535,15 +622,19 @@ static mp_obj_t fastaudio_detect_tone(size_t n_args, const mp_obj_t *args)
         mp_buffer_info_t buf;
         mp_get_buffer_raise(buffer_obj, &buf, MP_BUFFER_READ);
 
-        if (buf.len < FFT_SIZE * sizeof(int32_t))
+        size_t sample_size = sample_bits / 8;
+        if (buf.len % sample_size != 0 ||
+            buf.len < FFT_SIZE * sample_size)
         {
             mp_raise_ValueError(MP_ERROR_TEXT("Buffer too small"));
         }
 
-        const int32_t *input = (const int32_t *)buf.buf;
         kiss_fft_cpx spectrum[FFT_SIZE / 2 + 1];
 
-        if (!fastaudio_run_fft(input, spectrum))
+        int fft_ok = sample_bits == 16
+                         ? fastaudio_run_fft16((const int16_t *)buf.buf, spectrum)
+                         : fastaudio_run_fft32((const int32_t *)buf.buf, spectrum);
+        if (!fft_ok)
         {
             mp_raise_msg(
                 &mp_type_MemoryError,
@@ -633,23 +724,42 @@ static mp_obj_t fastaudio_detect_tone(size_t n_args, const mp_obj_t *args)
     return mp_obj_new_tuple(3, result);
 }
 
+static mp_obj_t fastaudio_detect_tone32(size_t n_args, const mp_obj_t *args)
+{
+    return fastaudio_detect_tone_with_bits(n_args, args, 32);
+}
+
+static mp_obj_t fastaudio_detect_tone16(size_t n_args, const mp_obj_t *args)
+{
+    return fastaudio_detect_tone_with_bits(n_args, args, 16);
+}
+
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(
-    fastaudio_detect_tone_obj,
+    fastaudio_detect_tone32_obj,
     3,
     4,
-    fastaudio_detect_tone);
+    fastaudio_detect_tone32);
+
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(
+    fastaudio_detect_tone16_obj,
+    3,
+    4,
+    fastaudio_detect_tone16);
 
 // ------------------------------------------------------------
 // Run the 256-point KissFFT real FFT
 //
 // Python:
-//     magnitudes = fastaudio.fft(buf, sample_rate)
+//     magnitudes = fastaudio.fft32(buf, sample_rate)
 //
 // Returns a tuple of FFT_SIZE/2+1 magnitudes. Frequency for
 // each tuple index i is i * sample_rate / FFT_SIZE.
 // ------------------------------------------------------------
 
-static mp_obj_t fastaudio_fft(mp_obj_t buffer_obj, mp_obj_t sample_rate_obj)
+static mp_obj_t fastaudio_fft_with_bits(
+    mp_obj_t buffer_obj,
+    mp_obj_t sample_rate_obj,
+    int sample_bits)
 {
     mp_buffer_info_t buf;
     mp_get_buffer_raise(buffer_obj, &buf, MP_BUFFER_READ);
@@ -660,15 +770,19 @@ static mp_obj_t fastaudio_fft(mp_obj_t buffer_obj, mp_obj_t sample_rate_obj)
         mp_raise_ValueError(MP_ERROR_TEXT("Invalid sample rate"));
     }
 
-    if (buf.len < FFT_SIZE * sizeof(int32_t))
+    size_t sample_size = sample_bits / 8;
+    if (buf.len % sample_size != 0 ||
+        buf.len < FFT_SIZE * sample_size)
     {
         mp_raise_ValueError(MP_ERROR_TEXT("Buffer too small"));
     }
 
-    const int32_t *input = (const int32_t *)buf.buf;
     kiss_fft_cpx spectrum[FFT_SIZE / 2 + 1];
 
-    if (!fastaudio_run_fft(input, spectrum))
+    int fft_ok = sample_bits == 16
+                     ? fastaudio_run_fft16((const int16_t *)buf.buf, spectrum)
+                     : fastaudio_run_fft32((const int32_t *)buf.buf, spectrum);
+    if (!fft_ok)
     {
         mp_raise_msg(
             &mp_type_MemoryError,
@@ -688,9 +802,23 @@ static mp_obj_t fastaudio_fft(mp_obj_t buffer_obj, mp_obj_t sample_rate_obj)
     return mp_obj_new_tuple(FFT_SIZE / 2 + 1, result);
 }
 
+static mp_obj_t fastaudio_fft32(mp_obj_t buffer_obj, mp_obj_t sample_rate_obj)
+{
+    return fastaudio_fft_with_bits(buffer_obj, sample_rate_obj, 32);
+}
+
+static mp_obj_t fastaudio_fft16(mp_obj_t buffer_obj, mp_obj_t sample_rate_obj)
+{
+    return fastaudio_fft_with_bits(buffer_obj, sample_rate_obj, 16);
+}
+
 static MP_DEFINE_CONST_FUN_OBJ_2(
-    fastaudio_fft_obj,
-    fastaudio_fft);
+    fastaudio_fft32_obj,
+    fastaudio_fft32);
+
+static MP_DEFINE_CONST_FUN_OBJ_2(
+    fastaudio_fft16_obj,
+    fastaudio_fft16);
 
 // ------------------------------------------------------------
 // MicroPython module
@@ -722,14 +850,29 @@ static const mp_rom_map_elem_t fastaudio_module_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_normalize32),
      MP_ROM_PTR(&fastaudio_normalize32_obj)},
 
+    {MP_ROM_QSTR(MP_QSTR_convert_pcm32_to_pcm16),
+     MP_ROM_PTR(&fastaudio_convert_pcm32_to_pcm16_obj)},
+
     {MP_ROM_QSTR(MP_QSTR_hann_window),
      MP_ROM_PTR(&fastaudio_hann_window_obj)},
 
+    {MP_ROM_QSTR(MP_QSTR_fft32),
+     MP_ROM_PTR(&fastaudio_fft32_obj)},
+
+    {MP_ROM_QSTR(MP_QSTR_fft16),
+     MP_ROM_PTR(&fastaudio_fft16_obj)},
+
     {MP_ROM_QSTR(MP_QSTR_fft),
-     MP_ROM_PTR(&fastaudio_fft_obj)},
+     MP_ROM_PTR(&fastaudio_fft32_obj)},
+
+    {MP_ROM_QSTR(MP_QSTR_detect_tone32),
+     MP_ROM_PTR(&fastaudio_detect_tone32_obj)},
+
+    {MP_ROM_QSTR(MP_QSTR_detect_tone16),
+     MP_ROM_PTR(&fastaudio_detect_tone16_obj)},
 
     {MP_ROM_QSTR(MP_QSTR_detect_tone),
-     MP_ROM_PTR(&fastaudio_detect_tone_obj)}};
+     MP_ROM_PTR(&fastaudio_detect_tone32_obj)}};
 
 static MP_DEFINE_CONST_DICT(
     fastaudio_module_globals,
